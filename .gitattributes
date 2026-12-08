@@ -1,0 +1,5 @@
+*.eprj3 -text
+*.ecfg -text
+*.esch2 -text
+*.tsv -text
+*.enet -text
