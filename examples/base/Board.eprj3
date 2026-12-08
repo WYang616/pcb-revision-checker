@@ -1,0 +1,45 @@
+{
+  "name": "Board",
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "486c057084d84216": {
+        "uuid": "486c057084d84216",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "47de8d175a114f1f": {
+        "uuid": "47de8d175a114f1f",
+        "name": "Audit",
+        "board": "486c057084d84216",
+        "source": "",
+        "version": "1796747407495",
+        "updateTime": 1796747407495
+      }
+    },
+    "sheets": {
+      "edccc7cac94e4827": {
+        "uuid": "edccc7cac94e4827",
+        "title": "P1",
+        "schematic_uuid": "47de8d175a114f1f",
+        "zIndex": 1,
+        "source": "",
+        "version": "1796747407495",
+        "updateTime": 1796747407495
+      }
+    },
+    "pcbs": {},
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {},
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "",
+    "settings": {}
+  },
+  "default_sheet": ""
+}
