@@ -54,7 +54,7 @@ def export_project(project, eda):
             raw = call(eda, *command, '--args', '{"operation":"open"}')
             if raw['version'] != TESTED_VERSION:
                 return raw
-            for operation in ('bom', 'net'):
+            for operation in ('bom', 'net', 'refs'):
                 try:
                     raw[operation] = call(eda, *command, '--args', json.dumps({'operation': operation}))
                 except (OSError, ValueError) as exc:
@@ -91,6 +91,7 @@ def parse_netlist(text):
     if data['version'] != '2.0.0':
         raise ValueError('未知网表版本')
     nets = {}
+    unconnected = []
     refs = set()
     for component in data['components'].values():
         ref = component['props']['Designator']
@@ -105,9 +106,14 @@ def parse_netlist(text):
                 raise ValueError(f'{ref}.{pin} 的引脚号或网名无法确认')
             if info['net']:
                 nets.setdefault(info['net'], []).append([ref, pin])
-    if not nets:
-        raise ValueError('网表无有效连接')
-    return [{'name': name, 'pins': sorted(pins)} for name, pins in sorted(nets.items())]
+            else:
+                unconnected.append([ref, pin])
+    if not nets and not unconnected:
+        raise ValueError('网表无器件引脚记录')
+    result = {'nets': [{'name': name, 'pins': sorted(pins)} for name, pins in sorted(nets.items())]}
+    if unconnected:
+        result['unconnected'] = sorted(unconnected)
+    return result
 
 
 def make_snapshot(raw):
@@ -115,13 +121,18 @@ def make_snapshot(raw):
     if raw['version'] != TESTED_VERSION:
         snapshot['issues'] = dict.fromkeys(('value', 'net'), f'客户端版本超出实测范围（{raw["version"]}）')
         return snapshot
-    for field, key, parse in (('value', 'bom', parse_bom), ('net', 'net', parse_netlist)):
-        output_key = 'components' if field == 'value' else 'nets'
+    refs = (raw.get('refs') or {}).get('items')
+    if isinstance(refs, list):
+        snapshot['schematic_refs'] = sorted(set(refs))
+    for field, key in (('value', 'bom'), ('net', 'net')):
         try:
             data = raw[key]
             if data.get('error'):
                 raise ValueError(data['error'])
-            snapshot[output_key] = parse(data.get('text'))
+            if field == 'value':
+                snapshot['components'] = parse_bom(data.get('text'))
+            else:
+                snapshot.update(parse_netlist(data.get('text')))
         except (AttributeError, TypeError, KeyError, ValueError, csv.Error) as exc:
             snapshot['issues'][field] = str(exc)
     return snapshot

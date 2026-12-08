@@ -18,4 +18,9 @@ if (operation === "net") {
     const file = await eda.sch_ManufactureData.getNetlistFile("Netlist", ESYS_NetlistType.JLCEDA_PRO);
     return { text: file ? await file.text() : null };
 }
+if (operation === "refs") {
+    const parts = await eda.sch_PrimitiveComponent.getAll(ESCH_PrimitiveComponentType.COMPONENT);
+    const refs = parts.map(part => part.getState_Designator());
+    return { items: refs.every(ref => typeof ref === "string" && ref.trim() && !ref.includes("?")) ? refs : null };
+}
 throw new Error("未知导出操作");

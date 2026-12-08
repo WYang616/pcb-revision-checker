@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from easyeda import make_snapshot, parse_bom, parse_netlist
-from pcb_audit import audit, decode_snapshot
+from pcb_audit import audit, decode_snapshot, diff, review_changes
 
 
 GROUND = [['J2', '3'], ['R12', '2']]
@@ -106,10 +106,19 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([row['ref'] for row in parse_bom(bom)], ['R12', 'R13'])
         net = {'version': '2.0.0', 'components': {'id': {'props': {'Designator': 'J2'},
                'pinInfoMap': {'3': {'number': '3', 'net': 'GND'}}}}}
-        self.assertEqual(parse_netlist(json.dumps(net)), [{'name': 'GND', 'pins': [['J2', '3']]}])
+        self.assertEqual(parse_netlist(json.dumps(net)), {'nets': [{'name': 'GND', 'pins': [['J2', '3']]}]})
         result = make_snapshot({'version': '4.1.126', 'bom': {'text': bom}, 'net': {'text': ''}})
         self.assertEqual(len(result['components']), 2)
         self.assertIn('网表为空', result['issues']['net'])
+
+    def test_netlist_with_explicit_unassigned_pins_is_readable(self):
+        net = {'version': '2.0.0', 'components': {'id': {'props': {'Designator': 'J2'},
+               'pinInfoMap': {'3': {'number': '3', 'net': ''}}}}}
+        parsed = parse_netlist(json.dumps(net))
+        snapshot = decode_snapshot({'schema': 1, 'components': [{'ref': 'J2'}], **parsed}, 'target')
+        self.assertEqual(snapshot.connections, {})
+        self.assertEqual(snapshot.unconnected, {('J2', '3')})
+        self.assertNotIn('net', snapshot.issues)
 
     def test_unverified_client_version(self):
         result = make_snapshot({'version': '0.0.0'})
@@ -117,13 +126,81 @@ class AdapterTests(unittest.TestCase):
 
     def test_captured_fixture_exports_match_their_snapshots(self):
         exports = Path(__file__).parent / 'examples' / 'exports'
-        for label in ('base', 'normal', 'rewire', 'rename'):
+        for label in ('base', 'normal', 'rewire', 'rename', 'remove'):
             with self.subTest(label=label):
                 bom = (exports / f'{label}.tsv').read_text(encoding='utf-8')
                 nets = (exports / f'{label}.enet').read_text(encoding='utf-8')
                 snapshot = make_snapshot({'version': '4.1.126', 'bom': {'text': bom}, 'net': {'text': nets}})
                 expected = json.loads((exports / f'{label}.snapshot.json').read_text(encoding='utf-8'))
                 self.assertEqual(snapshot, expected)
+
+
+class ReviewTests(unittest.TestCase):
+    @staticmethod
+    def reviews(base, target):
+        return review_changes(base, target, diff(base, target))
+
+    def test_removed_component_lists_surviving_pins_and_old_networks(self):
+        target = decode_snapshot({'schema': 1, 'components': [{'ref': 'J2'}],
+                                  'nets': [{'name': 'GND', 'pins': [['J2', '3']]}],
+                                  'unconnected': [['J2', '1']]}, 'target')
+        reviews = self.reviews(board(), target)
+        removal = next(row for row in reviews if row.title == 'R12 疑似删除')
+        self.assertTrue(removal.priority)
+        self.assertIn('GND 同网 J2.3', removal.evidence)
+        self.assertIn('3V3 同网 J2.1', removal.evidence)
+        self.assertIn('新版未分配网络 J2.1', removal.evidence)
+        self.assertIn('新版未见该网名', removal.evidence)
+        self.assertIn('3V3 与 GND 之间的电阻通路', removal.action)
+        self.assertFalse(any(row.title.startswith('R12.') for row in reviews))
+
+    def test_authoritative_schematic_can_confirm_deletion_with_two_missing_exports(self):
+        base = decode_snapshot({'schema': 1, 'schematic_refs': ['R12']}, 'base')
+        target = decode_snapshot({'schema': 1, 'schematic_refs': []}, 'target')
+        row, = self.reviews(base, target)
+        self.assertEqual(row.title, 'R12 已删除')
+        self.assertIn('原有连接影响待确认', row.evidence)
+
+    def test_bom_removal_is_not_schematic_deletion_when_netlist_has_part(self):
+        target = decode_snapshot({'schema': 1, 'components': [{'ref': 'J2'}],
+                                  'nets': [{'name': 'GND', 'pins': GROUND},
+                                           {'name': '3V3', 'pins': SUPPLY}]}, 'target')
+        row, = self.reviews(board(), target)
+        self.assertIn('仍包含', row.evidence)
+        self.assertIn('BOM', row.action)
+
+    def test_missing_netlist_advice_does_not_claim_pin_damage(self):
+        target = decode_snapshot({'schema': 1, 'components': [{'ref': 'J2'}],
+                                  'issues': {'net': '网表为空'}}, 'target')
+        row, = self.reviews(board(), target)
+        self.assertEqual(row.title, 'R12 从 BOM 消失')
+        self.assertIn('重新导出', row.action)
+
+    def test_pure_rename_gets_label_advice_only(self):
+        renamed = board(nets=[{'name': 'GND_ALT', 'pins': GROUND}, {'name': '3V3', 'pins': SUPPLY}])
+        row, = self.reviews(board(), renamed)
+        self.assertIn('改名', row.title)
+        self.assertIn('端点一致', row.evidence)
+        self.assertIn('网标', row.action)
+        self.assertFalse(row.priority)
+
+    def test_moved_power_pin_is_priority_and_includes_peer_changes(self):
+        revised = board(nets=[{'name': 'GND', 'pins': [GROUND[1]]},
+                              {'name': '3V3', 'pins': SUPPLY + [GROUND[0]]}])
+        row, = self.reviews(board(), revised)
+        self.assertTrue(row.priority)
+        self.assertIn('J2.3', row.title)
+        self.assertIn('GND → 3V3', row.evidence)
+        self.assertIn('R12.2 不再与其同网', row.evidence)
+        self.assertIn('引脚定义', row.action)
+
+    def test_known_no_net_fails_connection_plan(self):
+        target = decode_snapshot({'schema': 1, 'components': [{'ref': 'R12', 'value': '10kΩ'}],
+                                  'nets': [{'name': '3V3', 'pins': SUPPLY}],
+                                  'unconnected': [['J2', '3'], ['R12', '2']]}, 'target')
+        plan = {('net', 'J2', '3'): ('GND', '3V3')}
+        self.assertEqual(audit(board(), target, plan)[0].status, '计划内未完成')
+        self.assertTrue(any('新版网表未分配网络' in row.evidence for row in self.reviews(board(), target)))
 
 
 if __name__ == '__main__':
